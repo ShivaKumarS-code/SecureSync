@@ -1,4 +1,4 @@
-# Distributed Backup & Recovery System
+# SecureSync
 
 A robust distributed storage solution that distributes file backups across multiple nodes to provide data redundancy, with comprehensive recovery mechanisms, file versioning, and intelligent replication strategies.
 
