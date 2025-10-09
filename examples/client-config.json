@@ -1,0 +1,19 @@
+{
+  "coordinator_address": "localhost",
+  "coordinator_port": 8080,
+  "use_https": false,
+  "request_timeout": "30s",
+  "max_retries": 3,
+  "retry_delay": "1s",
+  "retry_backoff": 2.0,
+  "chunk_size": 1048576,
+  "verify_uploads": true,
+  "default_replication": 3,
+  "verify_downloads": true,
+  "prefer_local_replicas": true,
+  "api_key": "",
+  "username": "",
+  "password": "",
+  "log_level": "info",
+  "log_file": ""
+}
