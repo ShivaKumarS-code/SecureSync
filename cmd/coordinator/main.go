@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -10,9 +11,12 @@ import (
 
 	"distributed-backup-recovery/internal/coordinator"
 	"distributed-backup-recovery/internal/config"
+	"distributed-backup-recovery/internal/logging"
 )
 
 func main() {
+	ctx := context.Background()
+	
 	// Setup structured logging
 	log.SetFlags(log.LstdFlags | log.Lshortfile)
 	
@@ -22,39 +26,58 @@ func main() {
 		return
 	}
 	
-	log.Println("Starting Distributed Backup & Recovery Coordinator...")
+	logging.CoordinatorLogger.Info(ctx, "Starting Distributed Backup & Recovery Coordinator", map[string]interface{}{
+		"operation": "main_start",
+	})
+
+	// Load .env file if it exists
+	config.LoadEnvFile(".env")
 
 	// Load configuration
 	cfg, err := config.LoadCoordinatorConfig()
 	if err != nil {
-		log.Fatalf("Failed to load configuration: %v", err)
+		logging.CoordinatorLogger.Fatal(ctx, "Failed to load configuration", map[string]interface{}{
+			"operation": "config_load",
+			"error":     err,
+		})
 	}
 
 	// Log configuration (without sensitive data)
-	log.Printf("Configuration loaded:")
-	log.Printf("  - Address: %s:%d", cfg.Address, cfg.Port)
-	log.Printf("  - Database Driver: %s", cfg.DatabaseDriver)
-	log.Printf("  - Replication Factor: %d", cfg.DefaultReplicationFactor)
-	log.Printf("  - Health Check Interval: %v", cfg.HealthCheckInterval)
-	log.Printf("  - Max File Size: %d bytes", cfg.MaxFileSize)
-	log.Printf("  - Version Retention: %d days", cfg.VersionRetentionDays)
-	log.Printf("  - Log Level: %s", cfg.LogLevel)
+	logging.CoordinatorLogger.Info(ctx, "Configuration loaded", map[string]interface{}{
+		"operation":           "config_load",
+		"address":             cfg.Address,
+		"port":                cfg.Port,
+		"database_driver":     cfg.DatabaseDriver,
+		"replication_factor":  cfg.DefaultReplicationFactor,
+		"health_check_interval": cfg.HealthCheckInterval.String(),
+		"max_file_size":       cfg.MaxFileSize,
+		"version_retention":   cfg.VersionRetentionDays,
+		"log_level":           cfg.LogLevel,
+	})
 
 	// Create coordinator service
 	coordinatorService, err := coordinator.NewService(cfg)
 	if err != nil {
-		log.Fatalf("Failed to create coordinator service: %v", err)
+		logging.CoordinatorLogger.Fatal(ctx, "Failed to create coordinator service", map[string]interface{}{
+			"operation": "service_create",
+			"error":     err,
+		})
 	}
 
 	// Start the service
-	log.Println("Starting coordinator service...")
 	if err := coordinatorService.Start(); err != nil {
-		log.Fatalf("Failed to start coordinator service: %v", err)
+		logging.CoordinatorLogger.Fatal(ctx, "Failed to start coordinator service", map[string]interface{}{
+			"operation": "service_start",
+			"error":     err,
+		})
 	}
 
-	log.Printf("Coordinator service started successfully!")
-	log.Printf("REST API available at: http://%s:%d/api/v1", cfg.Address, cfg.Port)
-	log.Printf("Health check endpoint: http://%s:%d/api/v1/health", cfg.Address, cfg.Port)
+	logging.CoordinatorLogger.Info(ctx, "Coordinator service started successfully", map[string]interface{}{
+		"operation":     "service_start",
+		"api_endpoint":  fmt.Sprintf("http://%s:%d/api/v1", cfg.Address, cfg.Port),
+		"health_endpoint": fmt.Sprintf("http://%s:%d/api/v1/health", cfg.Address, cfg.Port),
+		"metrics_endpoint": fmt.Sprintf("http://%s:%d/api/v1/metrics", cfg.Address, cfg.Port),
+	})
 
 	// Setup graceful shutdown
 	sigChan := make(chan os.Signal, 1)
@@ -62,8 +85,10 @@ func main() {
 
 	// Wait for shutdown signal
 	sig := <-sigChan
-	log.Printf("Received signal: %v", sig)
-	log.Println("Initiating graceful shutdown...")
+	logging.CoordinatorLogger.Info(ctx, "Received shutdown signal", map[string]interface{}{
+		"operation": "shutdown",
+		"signal":    sig.String(),
+	})
 
 	// Create shutdown context with timeout
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -79,16 +104,25 @@ func main() {
 	select {
 	case err := <-done:
 		if err != nil {
-			log.Printf("Error during shutdown: %v", err)
+			logging.CoordinatorLogger.Error(ctx, "Error during shutdown", map[string]interface{}{
+				"operation": "shutdown",
+				"error":     err,
+			})
 			os.Exit(1)
 		}
-		log.Println("Coordinator service stopped successfully")
+		logging.CoordinatorLogger.Info(ctx, "Coordinator service stopped successfully", map[string]interface{}{
+			"operation": "shutdown",
+		})
 	case <-shutdownCtx.Done():
-		log.Println("Shutdown timeout exceeded, forcing exit")
+		logging.CoordinatorLogger.Error(ctx, "Shutdown timeout exceeded, forcing exit", map[string]interface{}{
+			"operation": "shutdown",
+		})
 		os.Exit(1)
 	}
 
-	log.Println("Goodbye!")
+	logging.CoordinatorLogger.Info(ctx, "Coordinator shutdown complete", map[string]interface{}{
+		"operation": "shutdown",
+	})
 }
 
 // handleCLIRecoveryCommands handles recovery commands from CLI

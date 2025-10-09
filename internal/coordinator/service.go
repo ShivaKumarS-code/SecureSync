@@ -5,10 +5,10 @@ import (
 	"distributed-backup-recovery/internal/config"
 	"distributed-backup-recovery/internal/database"
 	"distributed-backup-recovery/internal/interfaces"
+	"distributed-backup-recovery/internal/logging"
 	"distributed-backup-recovery/internal/repository"
 	"distributed-backup-recovery/internal/types"
 	"fmt"
-	"log"
 	"time"
 )
 
@@ -28,23 +28,43 @@ type Service struct {
 
 // NewService creates a new coordinator service instance
 func NewService(cfg *config.CoordinatorConfig) (*Service, error) {
-	// Initialize database connection
+	ctx := context.Background()
+	
+	logging.CoordinatorLogger.Info(ctx, "Initializing coordinator service", map[string]interface{}{
+		"operation": "service_init",
+		"address":   cfg.Address,
+		"port":      cfg.Port,
+	})
+	
+	// Initialize database connection using the configuration
 	dbConfig := database.Config{
-		Host:     "localhost",
-		Port:     5432,
-		User:     "postgres",
-		Password: "password",
-		DBName:   "distributed_backup",
-		SSLMode:  "disable",
+		ConnectionString: cfg.DatabaseURL,
 	}
+	
+	logging.CoordinatorLogger.Info(ctx, "Connecting to database", map[string]interface{}{
+		"operation":         "database_init",
+		"connection_string": cfg.DatabaseURL,
+	})
 	
 	db, err := database.NewConnection(dbConfig)
 	if err != nil {
+		logging.CoordinatorLogger.Error(ctx, "Failed to initialize database", map[string]interface{}{
+			"operation": "database_init",
+			"error":     err,
+		})
 		return nil, fmt.Errorf("failed to initialize database: %w", err)
 	}
 
 	// Run database migrations
+	logging.CoordinatorLogger.Info(ctx, "Running database migrations", map[string]interface{}{
+		"operation": "database_migration",
+	})
+	
 	if err := db.RunMigrations(); err != nil {
+		logging.CoordinatorLogger.Error(ctx, "Failed to run database migrations", map[string]interface{}{
+			"operation": "database_migration",
+			"error":     err,
+		})
 		return nil, fmt.Errorf("failed to run database migrations: %w", err)
 	}
 
@@ -89,18 +109,44 @@ func NewService(cfg *config.CoordinatorConfig) (*Service, error) {
 
 // Start starts the coordinator service
 func (s *Service) Start() error {
+	ctx := context.Background()
+	
+	logging.CoordinatorLogger.Info(ctx, "Starting coordinator service", map[string]interface{}{
+		"operation": "service_start",
+	})
+	
 	// Start the node manager for health checking
 	if nodeManager, ok := s.nodeManager.(*NodeManager); ok {
+		logging.CoordinatorLogger.Info(ctx, "Starting node manager", map[string]interface{}{
+			"operation": "node_manager_start",
+		})
 		nodeManager.Start()
 	}
 	
 	// Start the auto-recovery service
+	logging.CoordinatorLogger.Info(ctx, "Starting auto-recovery service", map[string]interface{}{
+		"operation": "auto_recovery_start",
+	})
 	s.autoRecoveryService.Start()
 	
 	// Start the HTTP server
+	logging.CoordinatorLogger.Info(ctx, "Starting HTTP server", map[string]interface{}{
+		"operation": "http_server_start",
+		"address":   s.config.Address,
+		"port":      s.config.Port,
+	})
+	
 	if err := s.httpServer.Start(); err != nil {
+		logging.CoordinatorLogger.Error(ctx, "Failed to start HTTP server", map[string]interface{}{
+			"operation": "http_server_start",
+			"error":     err,
+		})
 		return fmt.Errorf("failed to start HTTP server: %w", err)
 	}
+	
+	logging.CoordinatorLogger.Info(ctx, "Coordinator service started successfully", map[string]interface{}{
+		"operation": "service_start",
+	})
 	
 	return nil
 }
@@ -111,26 +157,49 @@ func (s *Service) Stop() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	
+	logging.CoordinatorLogger.Info(ctx, "Stopping coordinator service", map[string]interface{}{
+		"operation": "service_stop",
+	})
+	
 	if s.httpServer != nil {
+		logging.CoordinatorLogger.Info(ctx, "Stopping HTTP server", map[string]interface{}{
+			"operation": "http_server_stop",
+		})
 		if err := s.httpServer.Stop(ctx); err != nil {
-			log.Printf("Error stopping HTTP server: %v", err)
+			logging.CoordinatorLogger.Error(ctx, "Error stopping HTTP server", map[string]interface{}{
+				"operation": "http_server_stop",
+				"error":     err,
+			})
 		}
 	}
 	
 	// Stop the auto-recovery service
 	if s.autoRecoveryService != nil {
+		logging.CoordinatorLogger.Info(ctx, "Stopping auto-recovery service", map[string]interface{}{
+			"operation": "auto_recovery_stop",
+		})
 		s.autoRecoveryService.Stop()
 	}
 	
 	// Stop the node manager
 	if nodeManager, ok := s.nodeManager.(*NodeManager); ok {
+		logging.CoordinatorLogger.Info(ctx, "Stopping node manager", map[string]interface{}{
+			"operation": "node_manager_stop",
+		})
 		nodeManager.Stop()
 	}
 	
 	// Close database connection
 	if s.db != nil {
+		logging.CoordinatorLogger.Info(ctx, "Closing database connection", map[string]interface{}{
+			"operation": "database_close",
+		})
 		s.db.Close()
 	}
+	
+	logging.CoordinatorLogger.Info(ctx, "Coordinator service stopped successfully", map[string]interface{}{
+		"operation": "service_stop",
+	})
 	
 	return nil
 }
@@ -166,8 +235,8 @@ func (s *Service) ListFiles() ([]interfaces.FileMetadata, error) {
 			OriginalName: fileInfo.OriginalName,
 			FileSize:     fileInfo.FileSize,
 			CreatedAt:    fileInfo.CreatedAt,
-			// Note: We're not loading full metadata here for performance
-			// In a real implementation, we might want pagination or lazy loading
+			ReplicaCount: fileInfo.ReplicaCount,
+			VersionCount: fileInfo.VersionCount,
 		}
 	}
 
@@ -319,4 +388,56 @@ func (s *Service) GetAutoRecoveryConfiguration() map[string]interface{} {
 // TriggerImmediateRecovery triggers an immediate recovery cycle
 func (s *Service) TriggerImmediateRecovery() {
 	s.autoRecoveryService.TriggerImmediateRecovery()
+}
+
+// RegisterNodeFromAPI registers a new storage node from API call
+func (s *Service) RegisterNodeFromAPI(nodeID, address string, port int, storageType string) error {
+	ctx := context.Background()
+	
+	logging.CoordinatorLogger.Info(ctx, "Registering new storage node via API", map[string]interface{}{
+		"operation":    "register_node_api",
+		"node_id":      nodeID,
+		"address":      address,
+		"port":         port,
+		"storage_type": storageType,
+	})
+	
+	// Create node info using existing types
+	node := types.StorageNode{
+		ID:          nodeID,
+		Address:     address,
+		Port:        port,
+		StorageType: storageType,
+	}
+	
+	// Register with existing method
+	err := s.RegisterNode(node)
+	if err != nil {
+		logging.CoordinatorLogger.Error(ctx, "Failed to register node", map[string]interface{}{
+			"operation": "register_node_api",
+			"node_id":   nodeID,
+			"error":     err,
+		})
+		return err
+	}
+	
+	logging.CoordinatorLogger.Info(ctx, "Storage node registered successfully via API", map[string]interface{}{
+		"operation": "register_node_api",
+		"node_id":   nodeID,
+	})
+	
+	return nil
+}
+
+// UpdateNodeHeartbeat updates the heartbeat for a storage node
+func (s *Service) UpdateNodeHeartbeat(nodeID, status string, diskUsage int64) error {
+	// For now, just log the heartbeat - the existing health check system will handle this
+	ctx := context.Background()
+	logging.CoordinatorLogger.Debug(ctx, "Received node heartbeat", map[string]interface{}{
+		"operation":  "node_heartbeat",
+		"node_id":    nodeID,
+		"status":     status,
+		"disk_usage": diskUsage,
+	})
+	return nil
 }

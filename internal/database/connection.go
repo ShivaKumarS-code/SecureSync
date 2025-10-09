@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "github.com/lib/pq"
@@ -11,12 +12,13 @@ import (
 
 // Config holds database configuration
 type Config struct {
-	Host     string
-	Port     int
-	User     string
-	Password string
-	DBName   string
-	SSLMode  string
+	Host             string
+	Port             int
+	User             string
+	Password         string
+	DBName           string
+	SSLMode          string
+	ConnectionString string // Direct connection string (takes precedence if provided)
 }
 
 // DB wraps the sql.DB with additional functionality
@@ -27,9 +29,22 @@ type DB struct {
 
 // NewConnection creates a new database connection with connection pooling
 func NewConnection(config Config) (*DB, error) {
-	// Build connection string
-	connStr := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-		config.Host, config.Port, config.User, config.Password, config.DBName, config.SSLMode)
+	var connStr string
+	
+	// Use connection string if provided, otherwise build from individual fields
+	if config.ConnectionString != "" {
+		connStr = config.ConnectionString
+	} else {
+		connStr = fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
+			config.Host, config.Port, config.User, config.Password, config.DBName, config.SSLMode)
+	}
+	
+	// Add connection parameters to help with prepared statement issues
+	if strings.Contains(connStr, "?") {
+		connStr += "&binary_parameters=yes"
+	} else {
+		connStr += "?binary_parameters=yes"
+	}
 
 	// Open database connection
 	sqlDB, err := sql.Open("postgres", connStr)
@@ -37,10 +52,10 @@ func NewConnection(config Config) (*DB, error) {
 		return nil, fmt.Errorf("failed to open database connection: %w", err)
 	}
 
-	// Configure connection pool
-	sqlDB.SetMaxOpenConns(25)                 // Maximum number of open connections
-	sqlDB.SetMaxIdleConns(5)                  // Maximum number of idle connections
-	sqlDB.SetConnMaxLifetime(5 * time.Minute) // Maximum connection lifetime
+	// Configure connection pool with optimized settings for prepared statement stability
+	sqlDB.SetMaxOpenConns(3)                  // Limited connections to reduce conflicts while allowing concurrency
+	sqlDB.SetMaxIdleConns(1)                  // Keep minimal idle connections
+	sqlDB.SetConnMaxLifetime(1 * time.Minute) // Short connection lifetime to reset prepared statements
 
 	// Test the connection
 	if err := sqlDB.Ping(); err != nil {

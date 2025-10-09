@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"distributed-backup-recovery/internal/logging"
+	"distributed-backup-recovery/internal/metrics"
 	"github.com/gorilla/mux"
 )
 
@@ -29,6 +31,9 @@ func NewHTTPHandlers(service *Service) *HTTPHandlers {
 
 // UploadFileHandler handles POST /upload for multipart file uploads
 func (h *HTTPHandlers) UploadFileHandler(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	start := time.Now()
+	
 	// Set CORS headers
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
@@ -39,10 +44,18 @@ func (h *HTTPHandlers) UploadFileHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	logging.CoordinatorLogger.Info(ctx, "File upload request received", map[string]interface{}{
+		"operation": "file_upload",
+	})
+
 	// Parse multipart form with 32MB max memory
 	err := r.ParseMultipartForm(32 << 20)
 	if err != nil {
-		log.Printf("Error parsing multipart form: %v", err)
+		logging.CoordinatorLogger.Error(ctx, "Failed to parse multipart form", map[string]interface{}{
+			"operation": "file_upload",
+			"error":     err,
+		})
+		metrics.GetMetrics().IncrementUploadErrors()
 		http.Error(w, "Failed to parse multipart form", http.StatusBadRequest)
 		return
 	}
@@ -50,7 +63,11 @@ func (h *HTTPHandlers) UploadFileHandler(w http.ResponseWriter, r *http.Request)
 	// Get the file from the form
 	file, header, err := r.FormFile("file")
 	if err != nil {
-		log.Printf("Error getting file from form: %v", err)
+		logging.CoordinatorLogger.Error(ctx, "No file provided in form", map[string]interface{}{
+			"operation": "file_upload",
+			"error":     err,
+		})
+		metrics.GetMetrics().IncrementUploadErrors()
 		http.Error(w, "No file provided", http.StatusBadRequest)
 		return
 	}
@@ -59,7 +76,11 @@ func (h *HTTPHandlers) UploadFileHandler(w http.ResponseWriter, r *http.Request)
 	// Read file data
 	data, err := io.ReadAll(file)
 	if err != nil {
-		log.Printf("Error reading file data: %v", err)
+		logging.CoordinatorLogger.Error(ctx, "Failed to read file data", map[string]interface{}{
+			"operation": "file_upload",
+			"error":     err,
+		})
+		metrics.GetMetrics().IncrementUploadErrors()
 		http.Error(w, "Failed to read file data", http.StatusInternalServerError)
 		return
 	}
@@ -71,17 +92,48 @@ func (h *HTTPHandlers) UploadFileHandler(w http.ResponseWriter, r *http.Request)
 	}
 
 	if filename == "" {
+		logging.CoordinatorLogger.Error(ctx, "Filename is required", map[string]interface{}{
+			"operation": "file_upload",
+		})
+		metrics.GetMetrics().IncrementUploadErrors()
 		http.Error(w, "Filename is required", http.StatusBadRequest)
 		return
 	}
 
+	logging.CoordinatorLogger.Info(ctx, "Starting file upload", map[string]interface{}{
+		"operation": "file_upload",
+		"filename":  filename,
+		"size":      len(data),
+	})
+
 	// Upload file through coordinator service
 	err = h.service.UploadFile(filename, data)
 	if err != nil {
-		log.Printf("Error uploading file %s: %v", filename, err)
+		duration := time.Since(start)
+		logging.CoordinatorLogger.Error(ctx, "File upload failed", map[string]interface{}{
+			"operation": "file_upload",
+			"filename":  filename,
+			"duration":  duration,
+			"error":     err,
+		})
+		metrics.GetMetrics().IncrementUploadErrors()
 		http.Error(w, fmt.Sprintf("Failed to upload file: %v", err), http.StatusInternalServerError)
 		return
 	}
+
+	duration := time.Since(start)
+	
+	// Update metrics
+	m := metrics.GetMetrics()
+	m.IncrementFileUploads()
+	m.RecordUploadTime(duration)
+
+	logging.CoordinatorLogger.Info(ctx, "File upload completed successfully", map[string]interface{}{
+		"operation": "file_upload",
+		"filename":  filename,
+		"size":      len(data),
+		"duration":  duration,
+	})
 
 	// Return success response
 	response := map[string]interface{}{
@@ -98,18 +150,37 @@ func (h *HTTPHandlers) UploadFileHandler(w http.ResponseWriter, r *http.Request)
 
 // DownloadFileHandler handles GET /download/{filename} for file retrieval
 func (h *HTTPHandlers) DownloadFileHandler(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	start := time.Now()
 	vars := mux.Vars(r)
 	filename := vars["filename"]
 
 	if filename == "" {
+		logging.CoordinatorLogger.Error(ctx, "Filename is required for download", map[string]interface{}{
+			"operation": "file_download",
+		})
+		metrics.GetMetrics().IncrementDownloadErrors()
 		http.Error(w, "Filename is required", http.StatusBadRequest)
 		return
 	}
 
+	logging.CoordinatorLogger.Info(ctx, "Starting file download", map[string]interface{}{
+		"operation": "file_download",
+		"filename":  filename,
+	})
+
 	// Download file through coordinator service
 	data, err := h.service.DownloadFile(filename)
 	if err != nil {
-		log.Printf("Error downloading file %s: %v", filename, err)
+		duration := time.Since(start)
+		logging.CoordinatorLogger.Error(ctx, "File download failed", map[string]interface{}{
+			"operation": "file_download",
+			"filename":  filename,
+			"duration":  duration,
+			"error":     err,
+		})
+		metrics.GetMetrics().IncrementDownloadErrors()
+		
 		if strings.Contains(err.Error(), "not found") {
 			http.Error(w, "File not found", http.StatusNotFound)
 		} else {
@@ -117,6 +188,20 @@ func (h *HTTPHandlers) DownloadFileHandler(w http.ResponseWriter, r *http.Reques
 		}
 		return
 	}
+
+	duration := time.Since(start)
+	
+	// Update metrics
+	m := metrics.GetMetrics()
+	m.IncrementFileDownloads()
+	m.RecordDownloadTime(duration)
+
+	logging.CoordinatorLogger.Info(ctx, "File download completed successfully", map[string]interface{}{
+		"operation": "file_download",
+		"filename":  filename,
+		"size":      len(data),
+		"duration":  duration,
+	})
 
 	// Set appropriate headers for file download
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -126,7 +211,11 @@ func (h *HTTPHandlers) DownloadFileHandler(w http.ResponseWriter, r *http.Reques
 	// Write file data
 	_, err = w.Write(data)
 	if err != nil {
-		log.Printf("Error writing file data for %s: %v", filename, err)
+		logging.CoordinatorLogger.Error(ctx, "Error writing file data to response", map[string]interface{}{
+			"operation": "file_download",
+			"filename":  filename,
+			"error":     err,
+		})
 	}
 }
 
@@ -324,6 +413,12 @@ func (h *HTTPHandlers) CleanupAllVersionsHandler(w http.ResponseWriter, r *http.
 
 // HealthCheckHandler handles GET /health for service health status
 func (h *HTTPHandlers) HealthCheckHandler(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	
+	logging.CoordinatorLogger.Info(ctx, "Health check requested", map[string]interface{}{
+		"operation": "health_check",
+	})
+	
 	// Get health status from coordinator service
 	nodeStatuses := h.service.HealthCheck()
 	
@@ -339,20 +434,60 @@ func (h *HTTPHandlers) HealthCheckHandler(w http.ResponseWriter, r *http.Request
 	
 	overallHealthy := totalNodes > 0 && healthyNodes > 0
 	
+	// Update node metrics
+	failedNodes := totalNodes - healthyNodes
+	m := metrics.GetMetrics()
+	m.UpdateNodeMetrics(totalNodes, healthyNodes, failedNodes)
+	
+	// Get basic file count for health check
+	files, err := h.service.ListFiles()
+	fileCount := 0
+	if err == nil {
+		fileCount = len(files)
+		// Update storage metrics (simplified)
+		m.UpdateStorageMetrics(int64(fileCount), 0, 0)
+	}
+	
 	response := map[string]interface{}{
 		"healthy":       overallHealthy,
 		"total_nodes":   totalNodes,
 		"healthy_nodes": healthyNodes,
+		"failed_nodes":  failedNodes,
+		"file_count":    fileCount,
 		"timestamp":     time.Now().UTC(),
 		"service":       "coordinator",
 		"version":       "1.0.0",
+		"uptime":        time.Since(startTime).String(),
 	}
+	
+	// Add node details
+	nodeDetails := make([]map[string]interface{}, 0, len(nodeStatuses))
+	for nodeID, status := range nodeStatuses {
+		nodeDetails = append(nodeDetails, map[string]interface{}{
+			"node_id":        nodeID,
+			"healthy":        status.IsHealthy,
+			"disk_usage":     status.DiskUsage,
+			"last_heartbeat": status.LastHeartbeat,
+		})
+	}
+	response["nodes"] = nodeDetails
 	
 	w.Header().Set("Content-Type", "application/json")
 	if overallHealthy {
 		w.WriteHeader(http.StatusOK)
+		logging.CoordinatorLogger.Info(ctx, "Health check completed - system healthy", map[string]interface{}{
+			"operation":     "health_check",
+			"healthy_nodes": healthyNodes,
+			"total_nodes":   totalNodes,
+		})
 	} else {
 		w.WriteHeader(http.StatusServiceUnavailable)
+		logging.CoordinatorLogger.Warn(ctx, "Health check completed - system unhealthy", map[string]interface{}{
+			"operation":     "health_check",
+			"healthy_nodes": healthyNodes,
+			"total_nodes":   totalNodes,
+			"failed_nodes":  failedNodes,
+		})
 	}
 	
 	json.NewEncoder(w).Encode(response)
@@ -813,5 +948,234 @@ func (h *HTTPHandlers) TriggerImmediateRecoveryHandler(w http.ResponseWriter, r 
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"success": true,
 		"message": "Immediate recovery cycle triggered",
+	})
+}
+
+// MetricsHandler handles GET /metrics for detailed system metrics
+func (h *HTTPHandlers) MetricsHandler(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	
+	logging.CoordinatorLogger.Info(ctx, "Metrics requested", map[string]interface{}{
+		"operation": "get_metrics",
+	})
+	
+	// Get current metrics snapshot
+	m := metrics.GetMetrics()
+	snapshot := m.GetSnapshot()
+	
+	// Get additional system information
+	nodeStatuses := h.service.HealthCheck()
+	
+	// Update node metrics in snapshot
+	healthyNodes := 0
+	totalNodes := len(nodeStatuses)
+	for _, status := range nodeStatuses {
+		if status.IsHealthy {
+			healthyNodes++
+		}
+	}
+	failedNodes := totalNodes - healthyNodes
+	snapshot.ActiveNodes = totalNodes
+	snapshot.HealthyNodes = healthyNodes
+	snapshot.FailedNodes = failedNodes
+	
+	// Get file information
+	files, err := h.service.ListFiles()
+	if err == nil {
+		snapshot.TotalFiles = int64(len(files))
+		
+		// Calculate total replicas (simplified)
+		totalReplicas := int64(0)
+		for _, file := range files {
+			totalReplicas += int64(len(file.Replicas))
+		}
+		snapshot.TotalReplicas = totalReplicas
+	}
+	
+	// Add node status details
+	nodeDetails := make([]map[string]interface{}, 0, len(nodeStatuses))
+	for nodeID, status := range nodeStatuses {
+		nodeDetails = append(nodeDetails, map[string]interface{}{
+			"node_id":        nodeID,
+			"healthy":        status.IsHealthy,
+			"disk_usage":     status.DiskUsage,
+			"last_heartbeat": status.LastHeartbeat,
+		})
+	}
+	
+	response := map[string]interface{}{
+		"success":     true,
+		"timestamp":   time.Now().UTC(),
+		"metrics":     snapshot,
+		"node_status": nodeDetails,
+	}
+	
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(response)
+	
+	logging.CoordinatorLogger.Info(ctx, "Metrics response sent", map[string]interface{}{
+		"operation":     "get_metrics",
+		"total_files":   snapshot.TotalFiles,
+		"healthy_nodes": snapshot.HealthyNodes,
+		"total_nodes":   snapshot.ActiveNodes,
+	})
+}
+
+// RegisterNodeHandler handles POST /nodes for node registration
+func (h *HTTPHandlers) RegisterNodeHandler(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	
+	logging.CoordinatorLogger.Info(ctx, "Node registration request received", map[string]interface{}{
+		"operation": "node_registration",
+	})
+
+	// Parse request body
+	var nodeData struct {
+		ID          string `json:"id"`
+		Address     string `json:"address"`
+		Port        int    `json:"port"`
+		StorageType string `json:"storage_type"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&nodeData); err != nil {
+		logging.CoordinatorLogger.Error(ctx, "Failed to parse node registration data", map[string]interface{}{
+			"operation": "node_registration",
+			"error":     err,
+		})
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	// Validate required fields
+	if nodeData.ID == "" || nodeData.Address == "" || nodeData.Port == 0 {
+		logging.CoordinatorLogger.Error(ctx, "Missing required node registration fields", map[string]interface{}{
+			"operation": "node_registration",
+			"node_id":   nodeData.ID,
+		})
+		http.Error(w, "Missing required fields: id, address, port", http.StatusBadRequest)
+		return
+	}
+
+	// Register the node with the service
+	err := h.service.RegisterNodeFromAPI(nodeData.ID, nodeData.Address, nodeData.Port, nodeData.StorageType)
+	if err != nil {
+		logging.CoordinatorLogger.Error(ctx, "Failed to register node", map[string]interface{}{
+			"operation": "node_registration",
+			"node_id":   nodeData.ID,
+			"error":     err,
+		})
+		http.Error(w, fmt.Sprintf("Failed to register node: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	logging.CoordinatorLogger.Info(ctx, "Node registered successfully", map[string]interface{}{
+		"operation": "node_registration",
+		"node_id":   nodeData.ID,
+		"address":   nodeData.Address,
+		"port":      nodeData.Port,
+	})
+
+	// Return success response
+	response := map[string]interface{}{
+		"success": true,
+		"message": "Node registered successfully",
+		"node_id": nodeData.ID,
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	json.NewEncoder(w).Encode(response)
+}
+
+// NodeHeartbeatHandler handles POST /nodes/{nodeId}/heartbeat for node heartbeats
+func (h *HTTPHandlers) NodeHeartbeatHandler(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	vars := mux.Vars(r)
+	nodeID := vars["nodeId"]
+
+	if nodeID == "" {
+		http.Error(w, "Node ID is required", http.StatusBadRequest)
+		return
+	}
+
+	// Parse heartbeat data
+	var heartbeatData struct {
+		NodeID    string    `json:"node_id"`
+		Timestamp time.Time `json:"timestamp"`
+		Status    string    `json:"status"`
+		DiskUsage int64     `json:"disk_usage"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&heartbeatData); err != nil {
+		logging.CoordinatorLogger.Error(ctx, "Failed to parse heartbeat data", map[string]interface{}{
+			"operation": "node_heartbeat",
+			"node_id":   nodeID,
+			"error":     err,
+		})
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	// Update node heartbeat
+	err := h.service.UpdateNodeHeartbeat(nodeID, heartbeatData.Status, heartbeatData.DiskUsage)
+	if err != nil {
+		logging.CoordinatorLogger.Error(ctx, "Failed to update node heartbeat", map[string]interface{}{
+			"operation": "node_heartbeat",
+			"node_id":   nodeID,
+			"error":     err,
+		})
+		http.Error(w, fmt.Sprintf("Failed to update heartbeat: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	// Return success response
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success": true,
+		"message": "Heartbeat received",
+	})
+}
+
+// UnregisterNodeHandler handles DELETE /nodes/{nodeId} for node unregistration
+func (h *HTTPHandlers) UnregisterNodeHandler(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	vars := mux.Vars(r)
+	nodeID := vars["nodeId"]
+
+	if nodeID == "" {
+		http.Error(w, "Node ID is required", http.StatusBadRequest)
+		return
+	}
+
+	logging.CoordinatorLogger.Info(ctx, "Node unregistration request received", map[string]interface{}{
+		"operation": "node_unregistration",
+		"node_id":   nodeID,
+	})
+
+	// Unregister the node
+	err := h.service.UnregisterNode(nodeID)
+	if err != nil {
+		logging.CoordinatorLogger.Error(ctx, "Failed to unregister node", map[string]interface{}{
+			"operation": "node_unregistration",
+			"node_id":   nodeID,
+			"error":     err,
+		})
+		http.Error(w, fmt.Sprintf("Failed to unregister node: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	logging.CoordinatorLogger.Info(ctx, "Node unregistered successfully", map[string]interface{}{
+		"operation": "node_unregistration",
+		"node_id":   nodeID,
+	})
+
+	// Return success response
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success": true,
+		"message": "Node unregistered successfully",
 	})
 }

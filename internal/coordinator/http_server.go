@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"time"
 
+	"distributed-backup-recovery/internal/logging"
+	"distributed-backup-recovery/internal/metrics"
 	"github.com/gorilla/mux"
 )
 
@@ -63,9 +65,15 @@ func setupRoutes(router *mux.Router, handlers *HTTPHandlers) {
 	// System status
 	api.HandleFunc("/status", handlers.SystemStatusHandler).Methods("GET")
 	
+	// Metrics endpoint
+	api.HandleFunc("/metrics", handlers.MetricsHandler).Methods("GET")
+	
 	// Node management
 	api.HandleFunc("/nodes", handlers.ListNodesHandler).Methods("GET")
+	api.HandleFunc("/nodes", handlers.RegisterNodeHandler).Methods("POST")
 	api.HandleFunc("/nodes/{nodeId}/status", handlers.GetNodeStatusHandler).Methods("GET")
+	api.HandleFunc("/nodes/{nodeId}/heartbeat", handlers.NodeHeartbeatHandler).Methods("POST")
+	api.HandleFunc("/nodes/{nodeId}", handlers.UnregisterNodeHandler).Methods("DELETE")
 	
 	// Recovery and maintenance operations
 	maintenance := api.PathPrefix("/maintenance").Subrouter()
@@ -85,9 +93,24 @@ func setupRoutes(router *mux.Router, handlers *HTTPHandlers) {
 	autoRecovery.HandleFunc("/stop", handlers.StopAutoRecoveryHandler).Methods("POST")
 	autoRecovery.HandleFunc("/trigger", handlers.TriggerImmediateRecoveryHandler).Methods("POST")
 	
+	// Dashboard routes
+	setupDashboardRoutes(router, handlers)
+	
 	// Add middleware for logging
 	router.Use(loggingMiddleware)
 	router.Use(corsMiddleware)
+}
+
+// setupDashboardRoutes configures dashboard routes
+func setupDashboardRoutes(router *mux.Router, handlers *HTTPHandlers) {
+	// Serve Next.js static files
+	fs := http.FileServer(http.Dir("./web/out/"))
+	router.PathPrefix("/dashboard/").Handler(http.StripPrefix("/dashboard/", fs))
+	
+	// Redirect root to dashboard
+	router.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/dashboard/", http.StatusFound)
+	}).Methods("GET")
 }
 
 // Start starts the HTTP server
@@ -109,18 +132,64 @@ func (s *HTTPServer) Stop(ctx context.Context) error {
 	return s.server.Shutdown(ctx)
 }
 
-// loggingMiddleware logs HTTP requests
+// loggingMiddleware logs HTTP requests with structured logging and metrics
 func loggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		
+		// Generate correlation ID for this request
+		correlationID := logging.NewCorrelationID()
+		ctx := logging.WithCorrelationID(r.Context(), correlationID)
+		r = r.WithContext(ctx)
+		
+		// Add correlation ID to response headers
+		w.Header().Set("X-Correlation-ID", correlationID)
+		
 		// Create a response writer wrapper to capture status code
 		wrapper := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
+		
+		// Log request start
+		logging.CoordinatorLogger.Info(ctx, "HTTP request started", map[string]interface{}{
+			"operation":    "http_request",
+			"method":       r.Method,
+			"path":         r.URL.Path,
+			"remote_addr":  r.RemoteAddr,
+			"user_agent":   r.Header.Get("User-Agent"),
+		})
 		
 		next.ServeHTTP(wrapper, r)
 		
 		duration := time.Since(start)
-		log.Printf("%s %s %d %v %s", r.Method, r.URL.Path, wrapper.statusCode, duration, r.RemoteAddr)
+		
+		// Update metrics
+		m := metrics.GetMetrics()
+		m.IncrementRequest(r.Method, wrapper.statusCode)
+		
+		// Log request completion
+		logLevel := logging.INFO
+		if wrapper.statusCode >= 400 {
+			logLevel = logging.ERROR
+		}
+		
+		if logLevel == logging.ERROR {
+			logging.CoordinatorLogger.Error(ctx, "HTTP request completed", map[string]interface{}{
+				"operation":   "http_request",
+				"method":      r.Method,
+				"path":        r.URL.Path,
+				"status_code": wrapper.statusCode,
+				"duration":    duration,
+				"remote_addr": r.RemoteAddr,
+			})
+		} else {
+			logging.CoordinatorLogger.Info(ctx, "HTTP request completed", map[string]interface{}{
+				"operation":   "http_request",
+				"method":      r.Method,
+				"path":        r.URL.Path,
+				"status_code": wrapper.statusCode,
+				"duration":    duration,
+				"remote_addr": r.RemoteAddr,
+			})
+		}
 	})
 }
 

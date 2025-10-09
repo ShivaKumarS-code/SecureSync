@@ -41,6 +41,8 @@ type FileMetadata struct {
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 	Replicas     []Replica `json:"replicas"`
+	ReplicaCount int       `json:"replica_count"`
+	VersionCount int       `json:"version_count"`
 }
 
 // FileVersion represents a specific version of a file

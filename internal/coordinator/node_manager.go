@@ -405,3 +405,4 @@ func GenerateNodeID(address string, port int) string {
 	hash := sha256.Sum256([]byte(data))
 	return fmt.Sprintf("node-%x", hash[:8])
 }
+

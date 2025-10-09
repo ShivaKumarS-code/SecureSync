@@ -4,6 +4,7 @@ import (
 	"distributed-backup-recovery/internal/database"
 	"distributed-backup-recovery/internal/models"
 	"fmt"
+	"log"
 )
 
 // FileRepository handles file-related database operations
@@ -149,16 +150,24 @@ func (r *FileRepository) ListFiles(limit, offset int) ([]models.FileInfo, error)
 
 	fileInfos := make([]models.FileInfo, len(fileRecords))
 	for i, file := range fileRecords {
-		// Get replica count
+		// Get replica count with error handling
+		replicaCount := 0
 		replicas, err := r.db.GetReplicasByFileID(file.ID)
 		if err != nil {
-			return nil, fmt.Errorf("failed to get replica count for file %d: %w", file.ID, err)
+			// Log error but don't fail the entire listing
+			log.Printf("Warning: failed to get replica count for file %d: %v", file.ID, err)
+		} else {
+			replicaCount = len(replicas)
 		}
 
-		// Get version count
+		// Get version count with error handling
+		versionCount := 0
 		versions, err := r.db.GetVersionsByFileID(file.ID)
 		if err != nil {
-			return nil, fmt.Errorf("failed to get version count for file %d: %w", file.ID, err)
+			// Log error but don't fail the entire listing
+			log.Printf("Warning: failed to get version count for file %d: %v", file.ID, err)
+		} else {
+			versionCount = len(versions)
 		}
 
 		fileInfos[i] = models.FileInfo{
@@ -166,8 +175,8 @@ func (r *FileRepository) ListFiles(limit, offset int) ([]models.FileInfo, error)
 			OriginalName: file.OriginalName,
 			FileSize:     file.FileSize,
 			CreatedAt:    file.CreatedAt,
-			ReplicaCount: len(replicas),
-			VersionCount: len(versions),
+			ReplicaCount: replicaCount,
+			VersionCount: versionCount,
 		}
 	}
 
