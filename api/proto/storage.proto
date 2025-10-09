@@ -1,0 +1,132 @@
+syntax = "proto3";
+
+package storage;
+
+option go_package = "distributed-backup-recovery/api/proto/storagepb";
+
+// StorageNode service definition
+service StorageNode {
+  // File operations
+  rpc StoreFile(StoreFileRequest) returns (StoreFileResponse);
+  rpc RetrieveFile(RetrieveFileRequest) returns (RetrieveFileResponse);
+  rpc DeleteFile(DeleteFileRequest) returns (DeleteFileResponse);
+  rpc ListFiles(ListFilesRequest) returns (ListFilesResponse);
+  rpc FileExists(FileExistsRequest) returns (FileExistsResponse);
+  
+  // Node information
+  rpc GetNodeInfo(GetNodeInfoRequest) returns (GetNodeInfoResponse);
+  rpc GetNodeStatus(GetNodeStatusRequest) returns (GetNodeStatusResponse);
+  
+  // Health check
+  rpc HealthCheck(HealthCheckRequest) returns (HealthCheckResponse);
+}
+
+// Store file request
+message StoreFileRequest {
+  string filename = 1;
+  bytes data = 2;
+  string checksum = 3;
+  map<string, string> metadata = 4;
+}
+
+message StoreFileResponse {
+  bool success = 1;
+  string error_message = 2;
+  string storage_path = 3;
+  string actual_checksum = 4;
+}
+
+// Retrieve file request
+message RetrieveFileRequest {
+  string filename = 1;
+  bool verify_checksum = 2;
+}
+
+message RetrieveFileResponse {
+  bool success = 1;
+  string error_message = 2;
+  bytes data = 3;
+  string checksum = 4;
+  FileMetadata metadata = 5;
+}
+
+// Delete file request
+message DeleteFileRequest {
+  string filename = 1;
+}
+
+message DeleteFileResponse {
+  bool success = 1;
+  string error_message = 2;
+}
+
+// List files request
+message ListFilesRequest {
+  string prefix = 1;
+  int32 limit = 2;
+}
+
+message ListFilesResponse {
+  bool success = 1;
+  string error_message = 2;
+  repeated FileMetadata files = 3;
+}
+
+// File exists request
+message FileExistsRequest {
+  string filename = 1;
+}
+
+message FileExistsResponse {
+  bool exists = 1;
+  FileMetadata metadata = 2;
+}
+
+// Get node info request
+message GetNodeInfoRequest {}
+
+message GetNodeInfoResponse {
+  string node_id = 1;
+  string address = 2;
+  int32 port = 3;
+  string storage_type = 4;
+  string version = 5;
+  int64 start_time = 6;
+  int64 capacity = 7;
+  int64 used = 8;
+  int64 available = 9;
+}
+
+// Get node status request
+message GetNodeStatusRequest {}
+
+message GetNodeStatusResponse {
+  string node_id = 1;
+  bool is_healthy = 2;
+  double disk_usage_percent = 3;
+  int64 last_heartbeat = 4;
+  string error_message = 5;
+  int32 active_connections = 6;
+  int64 total_operations = 7;
+  int64 failed_operations = 8;
+}
+
+// Health check request
+message HealthCheckRequest {}
+
+message HealthCheckResponse {
+  bool healthy = 1;
+  string status = 2;
+  int64 timestamp = 3;
+  map<string, string> details = 4;
+}
+
+// File metadata
+message FileMetadata {
+  string filename = 1;
+  int64 size = 2;
+  string checksum = 3;
+  int64 created_at = 4;
+  int64 modified_at = 5;
+  map<string, string> metadata = 6;
+}
